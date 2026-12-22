@@ -104,6 +104,11 @@ function makeBlurb(reel, result) {
     const cut = text.slice(0, 200);
     return `${cut.replace(/\s+\S*$/, '')}…`;
   }
+  if (reel.isSlideshow) {
+    const count = reel.slides?.length || 0;
+    const by = reel.uploader ? ` by @${reel.uploader}` : '';
+    return `TikTok photo post${by} with ${count} image${count === 1 ? '' : 's'} — slides attached below.`;
+  }
   if (reel.unavailable) return 'Post could not be downloaded, so it was filed here with its link.';
   return 'No caption or subtitles available to summarize — linked as-is.';
 }
@@ -347,6 +352,20 @@ async function handleReel(message, url, options = {}) {
 
     const embed = buildEmbed({ message, reel, result, category });
     const payload = { content: buildSourceText(reel, result), embeds: [embed] };
+
+    if (
+      reuploadVideo &&
+      reel.isSlideshow &&
+      Array.isArray(reel.slides) &&
+      reel.slides.length > 0
+    ) {
+      payload.files = reel.slides
+        .slice(0, 10)
+        .map((filePath, index) =>
+          new AttachmentBuilder(filePath, { name: `tiktok-slide-${index + 1}.jpg` })
+        );
+      embed.setImage('attachment://tiktok-slide-1.jpg');
+    }
 
     if (
       reuploadVideo &&
