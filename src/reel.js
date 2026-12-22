@@ -6,6 +6,13 @@ import path from 'node:path';
 
 const execFileAsync = promisify(execFile);
 
+/** Recent TikTok fallback outcomes, exposed by the health endpoint for debugging. */
+export const reelDiagnostics = [];
+function noteDiag(entry) {
+  reelDiagnostics.push({ at: new Date().toISOString(), ...entry });
+  if (reelDiagnostics.length > 20) reelDiagnostics.shift();
+}
+
 const INSTAGRAM_PATHS = /^\/(?:reel|reels|p|tv)\//i;
 const TIKTOK_PATH = /^\/(?:@[^/]+\/(?:video|photo)\/\d+|t\/[A-Za-z0-9]+)\/?$/i;
 const TIKTOK_SHORT_PATH = /^\/[A-Za-z0-9]{5,}\/?$/i;
@@ -312,6 +319,102 @@ async function fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }) {
   });
 }
 
+function parseTikTokPageItem(html) {
+  const match = html.match(
+    /<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/i
+  );
+  if (!match) throw new Error('page: universal data script missing');
+  const data = JSON.parse(match[1]);
+  const scope = data?.__DEFAULT_SCOPE__ || {};
+  const detail = scope['webapp.video-detail'] || {};
+  const item = detail.itemInfo?.itemStruct || detail.itemInfo?.itemStruct || null;
+  if (!item) throw new Error('page: itemStruct missing (captcha or redirect?)');
+  const meta = (name) => {
+    const re = new RegExp(
+      `<meta[^>]+(?:property|name)=["']${name}["'][^>]+content=["']([^"']*)["']`,
+      'i'
+    );
+    return html.match(re)?.[1] || '';
+  };
+  return {
+    item,
+    ogTitle: meta('og:title'),
+    ogDescription: meta('og:description'),
+    ogImage: meta('og:image')
+  };
+}
+
+/**
+ * Second TikTok fallback: read public post page metadata directly.
+ * Handles photo/slideshows that yt-dlp does not support.
+ */
+async function fetchTikTokPage(url, tempDir, { maxFrames, maxBytes }) {
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept-Language': 'en-US,en;q=0.9'
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(30_000)
+  });
+  if (!res.ok) throw new Error(`page ${res.status}`);
+  const html = await res.text();
+  const { item, ogTitle, ogDescription, ogImage } = parseTikTokPageItem(html);
+
+  const desc = String(item.desc || ogDescription || '').trim();
+  const author = item.author?.uniqueId || '';
+  const title = desc || ogTitle || 'TikTok post';
+  const base = {
+    title,
+    description: desc || ogTitle,
+    uploader: author,
+    thumbnailUrl: item.video?.cover || ogImage || ''
+  };
+
+  const slideUrls = (item.imagePost?.images || [])
+    .map((img) => {
+      const list = img?.imageURL?.urlList;
+      return Array.isArray(list) && list.length > 0 ? list[0] : '';
+    })
+    .filter((u) => /^https?:\/\//i.test(u));
+
+  if (slideUrls.length > 0) {
+    const slides = [];
+    for (let i = 0; i < Math.min(slideUrls.length, 10); i++) {
+      const file = path.join(tempDir, `slide-${String(i + 1).padStart(2, '0')}.jpg`);
+      try {
+        await downloadToFile(slideUrls[i], file, maxBytes);
+        slides.push(file);
+      } catch (error) {
+        console.warn(`[reel] TikTok page slide ${i + 1} failed: ${error.message}`);
+      }
+    }
+    if (slides.length === 0) throw new Error('page: slides found but none downloaded');
+    return makeReelResult(url, tempDir, {
+      ...base,
+      slides,
+      thumbnailPath: slides[0],
+      frames: slides.slice(0, Math.max(1, maxFrames)),
+      isSlideshow: true
+    });
+  }
+
+  const videoUrl = item.video?.playAddr || item.video?.downloadAddr || '';
+  if (!/^https?:\/\//i.test(videoUrl) || /mime_type=audio/i.test(videoUrl)) {
+    throw new Error('page: no usable video or slides');
+  }
+  const videoPath = path.join(tempDir, 'reel.mp4');
+  const sizeBytes = await downloadToFile(videoUrl, videoPath, maxBytes);
+  const frames = await makeFrames(videoPath, tempDir, maxFrames);
+  return makeReelResult(url, tempDir, {
+    ...base,
+    videoPath,
+    sizeBytes,
+    frames: frames.length > 0 ? frames : []
+  });
+}
+
 export async function downloadReel(url, options = {}) {
   const maxVideoMb = options.maxVideoMb ?? 50;
   const maxFrames = options.maxFrames ?? 8;
@@ -370,29 +473,46 @@ export async function downloadReel(url, options = {}) {
     });
   } catch (error) {
     if (isTikTok) {
-      try {
-        for (const name of await fs.readdir(tempDir)) {
-          await fs.rm(path.join(tempDir, name), { recursive: true, force: true }).catch(() => {});
+      const clearTemp = async () => {
+        try {
+          for (const name of await fs.readdir(tempDir)) {
+            await fs.rm(path.join(tempDir, name), { recursive: true, force: true }).catch(() => {});
+          }
+        } catch {
+          // ignore cleanup failures
         }
-      } catch {
-        // ignore cleanup failures
-      }
-      try {
-        const reel = await fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes });
-        console.log(
-          `[reel] TikTok fallback via tikwm used${reel.isSlideshow ? ` (slideshow, ${reel.slides.length} slide(s))` : ''}: ${url}`
-        );
-        return reel;
-      } catch (fallbackError) {
-        console.warn(`[reel] TikTok fallback failed: ${fallbackError.message}`);
-        if (/photo|slideshow|Unsupported URL/i.test(`${error.message}\n${error.stderr || ''}`)) {
-          console.log(`[reel] TikTok photo/slideshow post unavailable; routing to default category: ${url}`);
-          return makeReelResult(url, tempDir, {
-            title: 'TikTok photo post',
-            description: '',
-            unavailable: true
-          });
+      };
+      await clearTemp();
+      const failures = [];
+      const tryFallback = async (name, fn) => {
+        try {
+          const reel = await fn();
+          noteDiag({ url, fallback: name, ok: true, slideshow: Boolean(reel.isSlideshow), slides: reel.slides?.length || 0 });
+          console.log(
+            `[reel] TikTok fallback via ${name} used${reel.isSlideshow ? ` (slideshow, ${reel.slides.length} slide(s))` : ''}: ${url}`
+          );
+          return reel;
+        } catch (fallbackError) {
+          failures.push(`${name}: ${fallbackError.message}`);
+          console.warn(`[reel] TikTok fallback ${name} failed: ${fallbackError.message}`);
+          await clearTemp();
+          return null;
         }
+      };
+      const tikwm = process.env.SKIP_TIKWM
+        ? null
+        : await tryFallback('tikwm', () => fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }));
+      if (tikwm) return tikwm;
+      const page = await tryFallback('page', () => fetchTikTokPage(url, tempDir, { maxFrames, maxBytes }));
+      if (page) return page;
+      noteDiag({ url, ok: false, error: failures.join(' | '), ytdlp: shortError(error) });
+      if (/photo|slideshow|Unsupported URL/i.test(`${error.message}\n${error.stderr || ''}`)) {
+        console.log(`[reel] TikTok photo/slideshow post unavailable; routing to default category: ${url}`);
+        return makeReelResult(url, tempDir, {
+          title: 'TikTok photo post',
+          description: '',
+          unavailable: true
+        });
       }
     }
     try {
