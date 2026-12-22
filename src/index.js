@@ -14,7 +14,7 @@ import {
   SlashCommandBuilder
 } from 'discord.js';
 import { classifyReel } from './classify.js';
-import { downloadReel, extractReelUrls, hasFfmpeg, reelDiagnostics } from './reel.js';
+import { downloadReel, extractReelUrls, hasFfmpeg, probeTikTok, reelDiagnostics } from './reel.js';
 import { ensureSetupForGuild } from './setup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -778,6 +778,10 @@ client.once('ready', async () => {
   console.log(`[startup] logged in as ${client.user.tag}`);
   console.log(`[startup] invite URL: ${buildInviteUrl(client)}`);
   const rewriteOnce = ['1', 'true', 'yes'].includes(String(process.env.RUN_REWRITE_ONCE || '').toLowerCase());
+  if (process.env.PROBE_URL) {
+    await probeTikTok(process.env.PROBE_URL).catch((error) => console.warn(`[probe] ${error.message}`));
+    console.log(`[probe] ${JSON.stringify(reelDiagnostics.slice(-6))}`);
+  }
   for (const guild of client.guilds.cache.values()) {
     await runServerSetup(guild);
     await registerGuildCommands(guild);
