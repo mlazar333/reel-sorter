@@ -231,6 +231,87 @@ function makeReelResult(url, tempDir, fields) {
   };
 }
 
+async function downloadToFile(url, filePath, maxBytes) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(60_000)
+  });
+  if (!res.ok) throw new Error(`download ${res.status}`);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (maxBytes && buffer.length > maxBytes) throw new Error('file too large');
+  await fs.writeFile(filePath, buffer);
+  return buffer.length;
+}
+
+/**
+ * Fallback for TikTok when yt-dlp fails (notably photo/slideshow posts).
+ * Uses tikwm's public JSON API to get slide images or a direct video URL.
+ */
+async function fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }) {
+  const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(25_000)
+  });
+  if (!res.ok) throw new Error(`tikwm ${res.status}`);
+  const payload = await res.json();
+  if (payload?.code !== 0 || !payload?.data) throw new Error(`tikwm: ${payload?.msg || 'no data'}`);
+  const d = payload.data;
+  const title = String(d.title || '').trim();
+  const base = {
+    title: title || 'TikTok post',
+    description: title,
+    uploader: d.author?.unique_id || d.author?.nickname || '',
+    thumbnailUrl: d.cover || ''
+  };
+
+  const images = Array.isArray(d.images) ? d.images.filter(Boolean) : [];
+  if (images.length > 0) {
+    const slides = [];
+    for (let i = 0; i < Math.min(images.length, 10); i++) {
+      const file = path.join(tempDir, `slide-${String(i + 1).padStart(2, '0')}.jpg`);
+      try {
+        await downloadToFile(images[i], file, maxBytes);
+        slides.push(file);
+      } catch (error) {
+        console.warn(`[reel] TikTok slide ${i + 1} failed: ${error.message}`);
+      }
+    }
+    if (slides.length === 0) throw new Error('tikwm returned slides but none downloaded');
+    return makeReelResult(url, tempDir, {
+      ...base,
+      slides,
+      thumbnailPath: slides[0],
+      frames: slides.slice(0, Math.max(1, maxFrames)),
+      isSlideshow: true
+    });
+  }
+
+  const videoUrl = d.hdplay || d.play || d.wmplay;
+  if (!videoUrl || /mime_type=audio/i.test(videoUrl) || /\/music\//i.test(videoUrl)) {
+    throw new Error('tikwm returned no usable video');
+  }
+  const videoPath = path.join(tempDir, 'reel.mp4');
+  const sizeBytes = await downloadToFile(videoUrl, videoPath, maxBytes);
+  const frames = await makeFrames(videoPath, tempDir, maxFrames);
+  let thumbnailPath = null;
+  if (d.cover) {
+    const coverPath = path.join(tempDir, 'cover.jpg');
+    try {
+      await downloadToFile(d.cover, coverPath, 5 * 1024 * 1024);
+      thumbnailPath = coverPath;
+    } catch {
+      // cover is optional
+    }
+  }
+  return makeReelResult(url, tempDir, {
+    ...base,
+    videoPath,
+    sizeBytes,
+    thumbnailPath,
+    frames: frames.length > 0 ? frames : thumbnailPath ? [thumbnailPath] : []
+  });
+}
+
 export async function downloadReel(url, options = {}) {
   const maxVideoMb = options.maxVideoMb ?? 50;
   const maxFrames = options.maxFrames ?? 8;
@@ -288,15 +369,31 @@ export async function downloadReel(url, options = {}) {
       thumbnailUrl: info.thumbnail || ''
     });
   } catch (error) {
-    // TikTok photo/slideshow posts are not supported by yt-dlp. They cannot be
-    // downloaded or classified, but still get routed to the default channel.
-    if (isTikTok && /photo|slideshow|Unsupported URL/i.test(`${error.message}\n${error.stderr || ''}`)) {
-      console.log(`[reel] TikTok photo/slideshow post cannot be downloaded; routing to default category: ${url}`);
-      return makeReelResult(url, tempDir, {
-        title: 'TikTok photo post',
-        description: '',
-        unavailable: true
-      });
+    if (isTikTok) {
+      try {
+        for (const name of await fs.readdir(tempDir)) {
+          await fs.rm(path.join(tempDir, name), { recursive: true, force: true }).catch(() => {});
+        }
+      } catch {
+        // ignore cleanup failures
+      }
+      try {
+        const reel = await fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes });
+        console.log(
+          `[reel] TikTok fallback via tikwm used${reel.isSlideshow ? ` (slideshow, ${reel.slides.length} slide(s))` : ''}: ${url}`
+        );
+        return reel;
+      } catch (fallbackError) {
+        console.warn(`[reel] TikTok fallback failed: ${fallbackError.message}`);
+        if (/photo|slideshow|Unsupported URL/i.test(`${error.message}\n${error.stderr || ''}`)) {
+          console.log(`[reel] TikTok photo/slideshow post unavailable; routing to default category: ${url}`);
+          return makeReelResult(url, tempDir, {
+            title: 'TikTok photo post',
+            description: '',
+            unavailable: true
+          });
+        }
+      }
     }
     try {
       await fs.rm(tempDir, { recursive: true, force: true });
