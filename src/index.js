@@ -784,6 +784,16 @@ if (Number.isFinite(healthPort) && healthPort > 0) {
   server.listen(healthPort, '0.0.0.0', () => {
     console.log(`[health] listening on 0.0.0.0:${healthPort}`);
   });
+  const publicUrl = process.env.RENDER_EXTERNAL_URL;
+  if (publicUrl) {
+    const pingMs = Math.max(60_000, Number(process.env.SELF_PING_SECONDS || 600) * 1000);
+    setInterval(() => {
+      fetch(`${publicUrl.replace(/\/+$/, '')}/`, { signal: AbortSignal.timeout(15_000) })
+        .then((res) => console.log(`[health] self-ping ${res.status}`))
+        .catch((error) => console.warn(`[health] self-ping failed: ${error.message}`));
+    }, pingMs).unref?.();
+    console.log(`[health] self-ping enabled every ${Math.round(pingMs / 1000)}s for ${publicUrl}`);
+  }
 }
 
 client.login(process.env.DISCORD_TOKEN).catch((error) => {
