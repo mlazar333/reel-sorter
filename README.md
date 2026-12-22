@@ -9,6 +9,7 @@ Discord bot that watches for Instagram reel/post links and TikTok links, downloa
 3. Extracts up to 8 frames with `ffmpeg`.
 4. Sends frames + caption + description + subtitle transcript to any OpenAI-compatible vision endpoint.
 5. Picks one configured category and reposts the reel into that category's channel inside `❁reels❁`. Each post has the original link, a short "What it's about" blurb, a styled embed, and the re-uploaded video when it fits.
+6. TikTok photo/slideshow posts (not supported by `yt-dlp`) fall back to tikwm (via Jina reader when the host IP is blocked) and post every slide image as attachments. If all fallbacks fail, the post still lands in the default AI channel with its link.
 6. Re-uploads the video when it fits the upload limit; otherwise posts a rich embed with the original link.
 7. Replies in the source channel with where it was sorted.
 
