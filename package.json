@@ -1,0 +1,17 @@
+{
+  "name": "discord-reel-sorter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Discord bot that downloads Instagram reels, classifies their content with a vision model, and reposts them into matching channels.",
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js && node --check src/reel.js && node --check src/classify.js && node --check src/setup.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3"
+  }
+}
