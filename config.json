@@ -1,0 +1,158 @@
+{
+  "reelsCategoryName": "❁reels❁",
+  "reelsCategoryId": "1584732922248691833",
+  "inboxChannelName": "❁❁",
+  "autoSetup": true,
+  "backfillLimit": 0,
+  "inboxChannelIds": [
+    "1584732982223315046"
+  ],
+  "managedChannelIds": [
+    "1584876196779262064",
+    "1584876198427893790",
+    "1584876202731114579",
+    "1584876204400447518",
+    "1584876206434689064",
+    "1584876207672004679",
+    "1584876208972107796"
+  ],
+  "defaultCategory": "other",
+  "replyInSource": true,
+  "maxFrames": 8,
+  "maxVideoMb": 50,
+  "reuploadVideo": true,
+  "maxUploadMb": 10,
+  "categories": [
+    {
+      "id": "tools",
+      "label": "ai-tools",
+      "channelId": "1584876196779262064",
+      "color": 9807270,
+      "description": "AI tools, apps, websites, SaaS demos, AI features in products, AI gadgets and software.",
+      "keywords": [
+        "ai",
+        "ai tools",
+        "ai app",
+        "chatgpt",
+        "claude",
+        "gemini",
+        "copilot",
+        "gpt",
+        "ai website",
+        "app",
+        "tool",
+        "software"
+      ]
+    },
+    {
+      "id": "coding",
+      "label": "ai-coding",
+      "channelId": "1584876198427893790",
+      "color": 3447003,
+      "description": "AI programming, coding assistants, vibe coding, AI IDEs, coding agents, Claude Code, Cursor, GitHub repos, developer tools.",
+      "keywords": [
+        "code",
+        "coding",
+        "programming",
+        "developer",
+        "github",
+        "cursor",
+        "claude code",
+        "agent",
+        "ide",
+        "api",
+        "python",
+        "javascript"
+      ]
+    },
+    {
+      "id": "media",
+      "label": "ai-media",
+      "channelId": "1584876202731114579",
+      "color": 10181046,
+      "description": "AI image generation, AI video generation, AI art, avatars, 3D generation, AI music, AI voice, Midjourney, Sora, Veo, image-to-video.",
+      "keywords": [
+        "ai art",
+        "ai image",
+        "ai video",
+        "midjourney",
+        "sora",
+        "veo",
+        "flux",
+        "image generation",
+        "video generation",
+        "avatar",
+        "ai music",
+        "ai voice",
+        "3d",
+        "cartoon"
+      ]
+    },
+    {
+      "id": "prompts",
+      "label": "ai-prompts",
+      "channelId": "1584876204400447518",
+      "color": 15844367,
+      "description": "Prompt tips, prompting techniques, system prompts, personas, jailbreaks, AI workflows and how-to tutorials.",
+      "keywords": [
+        "prompt",
+        "prompts",
+        "prompting",
+        "tips",
+        "system prompt",
+        "jailbreak",
+        "workflow",
+        "tutorial",
+        "how to"
+      ]
+    },
+    {
+      "id": "news",
+      "label": "ai-news",
+      "channelId": "1584876206434689064",
+      "color": 15105570,
+      "description": "AI news, model releases, benchmarks, industry updates, AI policy, AI controversies and AI company announcements.",
+      "keywords": [
+        "news",
+        "release",
+        "launch",
+        "benchmark",
+        "openai",
+        "anthropic",
+        "deepseek",
+        "google ai",
+        "meta ai",
+        "update",
+        "announcement",
+        "model"
+      ]
+    },
+    {
+      "id": "business",
+      "label": "ai-business",
+      "channelId": "1584876207672004679",
+      "color": 3066993,
+      "description": "Making money with AI, AI automation, AI side hustles, AI marketing, freelancing with AI, AI startups and business use cases.",
+      "keywords": [
+        "ai business",
+        "make money",
+        "automation",
+        "side hustle",
+        "freelance",
+        "marketing",
+        "startup",
+        "ai agency",
+        "income",
+        "passive"
+      ]
+    },
+    {
+      "id": "other",
+      "label": "ai-other",
+      "channelId": "1584876208972107796",
+      "color": 10070709,
+      "description": "AI-related content that does not clearly fit another AI category, or posts that cannot be analyzed.",
+      "keywords": []
+    }
+  ]
+}
