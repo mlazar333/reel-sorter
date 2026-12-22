@@ -267,7 +267,8 @@ export async function probeTikTok(url) {
     ['tikwm-noWww', `https://tikwm.com/api/?url=${encoded}&hd=1`, {}],
     ['tikwm-post', 'https://www.tikwm.com/api/', { method: 'POST', body: new URLSearchParams({ url, hd: '1' }) }],
     ['tikwm-get-plain', `https://www.tikwm.com/api/?url=${encoded}`, { headers: { 'User-Agent': 'Mozilla/5.0' } }],
-    ['tiklydown', `https://api.tiklydown.eu.org/api/download?url=${encoded}`, {}]
+    ['tiklydown', `https://api.tiklydown.eu.org/api/download?url=${encoded}`, {}],
+    ['tikwm-jina', `https://r.jina.ai/https://www.tikwm.com/api/?url=${encoded}&hd=1`, {}]
   ];
   for (const [name, endpoint, extra] of variants) {
     try {
@@ -296,7 +297,19 @@ export async function probeTikTok(url) {
  * Fallback for TikTok when yt-dlp fails (notably photo/slideshow posts).
  * Uses tikwm's public JSON API to get slide images or a direct video URL.
  */
-async function fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }) {
+function parseJsonLoose(text) {
+  const raw = String(text || '').trim();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) return JSON.parse(raw.slice(start, end + 1));
+    throw new Error(`non-JSON response: ${raw.slice(0, 100).replace(/\s+/g, ' ')}`);
+  }
+}
+
+async function fetchTikwmPayload(url) {
   const encoded = encodeURIComponent(url);
   let res = null;
   let lastText = '';
@@ -309,10 +322,40 @@ async function fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }) {
       signal: AbortSignal.timeout(25_000)
     });
     lastText = await res.text();
-    if (res.ok) break;
+    if (res.ok) {
+      try {
+        const payload = parseJsonLoose(lastText);
+        if (payload?.code === 0 && payload?.data) return payload;
+      } catch {
+        // try next endpoint
+      }
+    }
   }
-  if (!res.ok) throw new Error(`tikwm ${res.status}: ${lastText.slice(0, 120).replace(/\s+/g, ' ')}`);
-  const payload = JSON.parse(lastText);
+  const reason = `tikwm ${res?.status || 'error'}: ${lastText.slice(0, 100).replace(/\s+/g, ' ')}`;
+  // Render/cloud IPs are often blocked by tikwm's Cloudflare; fetch through Jina reader.
+  const jinaEndpoint = `https://r.jina.ai/https://www.tikwm.com/api/?url=${encoded}&hd=1`;
+  try {
+    const jinaRes = await fetch(jinaEndpoint, {
+      headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'], Accept: 'text/plain' },
+      signal: AbortSignal.timeout(60_000)
+    });
+    const jinaText = await jinaRes.text();
+    if (jinaRes.ok) {
+      const payload = parseJsonLoose(jinaText);
+      if (payload?.code === 0 && payload?.data) {
+        noteDiag({ url, fallback: 'tikwm-via-jina', ok: true });
+        return payload;
+      }
+      throw new Error(`jina payload: ${String(payload?.msg || 'no data')}`);
+    }
+    throw new Error(`jina ${jinaRes.status}: ${jinaText.slice(0, 100).replace(/\s+/g, ' ')}`);
+  } catch (jinaError) {
+    throw new Error(`${reason} | ${jinaError.message}`);
+  }
+}
+
+async function fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }) {
+  const payload = await fetchTikwmPayload(url);
   if (payload?.code !== 0 || !payload?.data) throw new Error(`tikwm: ${payload?.msg || 'no data'}`);
   const d = payload.data;
   const title = String(d.title || '').trim();
