@@ -125,6 +125,7 @@ The bot is stateless on purpose: on startup it rebuilds channel IDs from the exi
 - `/rescan [limit]` — scan the inbox channel history again. `limit` = how many recent messages (`0` or empty = full history). Only unprocessed links are queued.
 - `/channels` — show which channel each category currently routes to and the read-only inbox.
 - `/status` — uptime, inbox, route count, processed link count, vision on/off, upload limit.
+- `/rewrite` — delete the bot's old posts inside the AI channels and repost every inbox link in the current style (Manage Server only).
 - `/setup` — re-run channel setup and prune obsolete bot-created channels (requires Manage Server).
 
 Commands are registered per server automatically on startup and on join. Replies are ephemeral and never posted in `❁❁`.
