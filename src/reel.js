@@ -1,0 +1,308 @@
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const execFileAsync = promisify(execFile);
+
+const INSTAGRAM_PATHS = /^\/(?:reel|reels|p|tv)\//i;
+const TIKTOK_PATH = /^\/(?:@[^/]+\/(?:video|photo)\/\d+|t\/[A-Za-z0-9]+)\/?$/i;
+const TIKTOK_SHORT_PATH = /^\/[A-Za-z0-9]{5,}\/?$/i;
+const TIKTOK_SHORT_HOSTS = new Set(['vm.tiktok.com', 'vt.tiktok.com']);
+const YOUTUBE_SHORTS_PATH = /^\/shorts\/[A-Za-z0-9_-]+\/?$/i;
+
+export function platformFor(url) {
+  const host = new URL(url).hostname.toLowerCase();
+  if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) return 'tiktok';
+  if (host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com')) return 'youtube';
+  return 'instagram';
+}
+
+export function isSupportedVideoUrl(url) {
+  const host = url.hostname.toLowerCase();
+  if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
+    return INSTAGRAM_PATHS.test(url.pathname);
+  }
+  if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+    if (TIKTOK_SHORT_HOSTS.has(host)) return TIKTOK_SHORT_PATH.test(url.pathname);
+    return TIKTOK_PATH.test(url.pathname);
+  }
+  if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
+    return YOUTUBE_SHORTS_PATH.test(url.pathname);
+  }
+  return false;
+}
+
+export function extractReelUrls(content) {
+  const urls = [];
+  const matches = String(content || '').match(/https?:\/\/[^\s<>"']+/gi) || [];
+  for (const raw of matches) {
+    try {
+      const url = new URL(raw.replace(/[),.;!?]+$/, ''));
+      if (!isSupportedVideoUrl(url)) continue;
+      url.hash = '';
+      urls.push(url.toString());
+    } catch {
+      // not a URL
+    }
+  }
+  return [...new Set(urls)];
+}
+
+export const extractVideoUrls = extractReelUrls;
+
+let ffmpegChecked = false;
+let ffmpegAvailable = false;
+
+export function hasFfmpeg() {
+  if (!ffmpegChecked) {
+    ffmpegChecked = true;
+    const bin = process.env.FFMPEG_PATH || 'ffmpeg';
+    try {
+      const result = spawnSync(bin, ['-version'], { stdio: 'ignore', timeout: 10_000 });
+      ffmpegAvailable = result.status === 0;
+    } catch {
+      ffmpegAvailable = false;
+    }
+  }
+  return ffmpegAvailable;
+}
+
+function ytDlpArgs(url, tempDir, maxBytes) {
+  const outputTemplate = path.join(tempDir, 'reel.%(ext)s');
+  const args = [
+    '--no-playlist',
+    '--no-warnings',
+    '--no-progress',
+    '--quiet',
+    '--format',
+    'best[ext=mp4]/best',
+    '--output',
+    outputTemplate,
+    '--write-info-json',
+    '--write-subs',
+    '--write-auto-subs',
+    '--sub-format',
+    'vtt/best',
+    '--sub-langs',
+    process.env.SUBS_LANGS || 'en.*,tr.*,en,tr',
+    '--socket-timeout',
+    '20',
+    '--retries',
+    '3',
+    '--max-filesize',
+    String(maxBytes)
+  ];
+
+  if (hasFfmpeg()) {
+    args.push('--write-thumbnail', '--convert-thumbnails', 'jpg');
+  }
+  if (process.env.IG_COOKIES_FILE) {
+    args.push('--cookies', process.env.IG_COOKIES_FILE);
+  } else if (process.env.IG_COOKIES_FROM_BROWSER) {
+    args.push('--cookies-from-browser', process.env.IG_COOKIES_FROM_BROWSER);
+  }
+
+  args.push(url);
+  return args;
+}
+
+async function readInfo(tempDir) {
+  const entries = await fs.readdir(tempDir);
+  const infoFile = entries.find((name) => name.endsWith('.info.json'));
+  if (!infoFile) return {};
+  try {
+    const text = await fs.readFile(path.join(tempDir, infoFile), 'utf8');
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+export function parseSubtitle(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const kept = [];
+  for (const line of lines) {
+    const text = line.trim();
+    if (!text) continue;
+    if (/^WEBVTT/i.test(text)) continue;
+    if (/^NOTE\b/i.test(text)) continue;
+    if (text.includes('-->')) continue;
+    if (/^Kind:|^Language:/i.test(text)) continue;
+    if (/^\d+$/.test(text)) continue;
+    const cleaned = text
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .trim();
+    if (!cleaned) continue;
+    if (kept[kept.length - 1] !== cleaned) kept.push(cleaned);
+  }
+  return kept.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+async function readTranscript(tempDir) {
+  const entries = await fs.readdir(tempDir);
+  const subtitleFiles = entries.filter((name) => /\.(vtt|srt)$/i.test(name));
+  const chunks = [];
+  for (const name of subtitleFiles) {
+    try {
+      const parsed = parseSubtitle(await fs.readFile(path.join(tempDir, name), 'utf8'));
+      if (parsed) chunks.push(parsed);
+    } catch {
+      // ignore unreadable subtitle file
+    }
+  }
+  return chunks.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function isVideoFile(name) {
+  return /\.(mp4|mov|m4v|webm|mkv)$/i.test(name);
+}
+
+async function makeFrames(videoPath, tempDir, maxFrames) {
+  if (!hasFfmpeg()) return [];
+  const framePattern = path.join(tempDir, 'frame-%02d.jpg');
+  const args = [
+    '-y',
+    '-ss',
+    '0.4',
+    '-i',
+    videoPath,
+    '-vf',
+    'fps=1/2,scale=640:-2',
+    '-frames:v',
+    String(Math.max(1, Math.min(maxFrames, 12))),
+    '-q:v',
+    '4',
+    framePattern
+  ];
+  try {
+    await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', args, {
+      timeout: 90_000,
+      windowsHide: true,
+      maxBuffer: 8 * 1024 * 1024
+    });
+  } catch (error) {
+    console.warn(`[reel] frame extraction failed: ${error.message}`);
+    return [];
+  }
+  const entries = await fs.readdir(tempDir);
+  return entries
+    .filter((name) => /^frame-\d+\.jpg$/i.test(name))
+    .sort()
+    .map((name) => path.join(tempDir, name));
+}
+
+function shortError(error) {
+  const text = String(error?.stderr || error?.message || error || '');
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const errLine = lines.find((line) => /^ERROR:/i.test(line));
+  return (errLine || lines[0] || 'unknown error').slice(0, 300);
+}
+
+function makeReelResult(url, tempDir, fields) {
+  return {
+    url,
+    platform: platformFor(url),
+    tempDir,
+    videoPath: null,
+    thumbnailPath: null,
+    frames: [],
+    sizeBytes: 0,
+    title: 'Reel',
+    description: '',
+    altText: '',
+    transcript: '',
+    uploader: '',
+    duration: 0,
+    thumbnailUrl: '',
+    ...fields,
+    cleanup: async () => {
+      try {
+        await fs.rm(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failures
+      }
+    }
+  };
+}
+
+export async function downloadReel(url, options = {}) {
+  const maxVideoMb = options.maxVideoMb ?? 50;
+  const maxFrames = options.maxFrames ?? 8;
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'discord-reel-'));
+  const maxBytes = Math.max(1, maxVideoMb) * 1024 * 1024;
+  const isTikTok = /tiktok/i.test(url);
+
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      process.env.YTDLP_PATH || 'yt-dlp',
+      ytDlpArgs(url, tempDir, maxBytes),
+      {
+        timeout: 180_000,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024
+      }
+    );
+    if (stdout) console.log(`[reel] yt-dlp: ${stdout.trim()}`);
+    if (stderr) console.log(`[reel] yt-dlp: ${stderr.trim()}`);
+
+    const info = await readInfo(tempDir);
+    const entries = await fs.readdir(tempDir);
+    const videoName = entries.find(isVideoFile);
+    const thumbnailName = entries.find((name) => /\.(jpg|jpeg|png|webp)$/i.test(name));
+    const videoPath = videoName ? path.join(tempDir, videoName) : null;
+    const thumbnailPath = thumbnailName ? path.join(tempDir, thumbnailName) : null;
+
+    let sizeBytes = 0;
+    if (videoPath) {
+      const stat = await fs.stat(videoPath);
+      sizeBytes = stat.size;
+      if (sizeBytes > maxBytes) {
+        throw new Error(`video is larger than ${maxVideoMb} MB`);
+      }
+    }
+    if (!videoPath && !thumbnailPath) {
+      throw new Error('yt-dlp produced no video or thumbnail (Instagram may require cookies/login)');
+    }
+
+    const frames = videoPath ? await makeFrames(videoPath, tempDir, maxFrames) : [];
+    const images = frames.length > 0 ? frames : thumbnailPath ? [thumbnailPath] : [];
+    const transcript = await readTranscript(tempDir);
+
+    return makeReelResult(url, tempDir, {
+      videoPath,
+      thumbnailPath,
+      frames: images,
+      sizeBytes,
+      title: info.title || info.description?.slice(0, 120) || 'Reel',
+      description: info.description || '',
+      altText: info.alt_text || '',
+      transcript,
+      uploader: info.uploader || info.channel || '',
+      duration: Number(info.duration) || 0,
+      thumbnailUrl: info.thumbnail || ''
+    });
+  } catch (error) {
+    // TikTok photo/slideshow posts are not supported by yt-dlp. They cannot be
+    // downloaded or classified, but still get routed to the default channel.
+    if (isTikTok && /photo|slideshow|Unsupported URL/i.test(`${error.message}\n${error.stderr || ''}`)) {
+      console.log(`[reel] TikTok photo/slideshow post cannot be downloaded; routing to default category: ${url}`);
+      return makeReelResult(url, tempDir, {
+        title: 'TikTok photo post',
+        description: '',
+        unavailable: true
+      });
+    }
+    try {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failures
+    }
+    throw new Error(shortError(error));
+  }
+}
