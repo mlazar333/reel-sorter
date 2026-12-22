@@ -250,17 +250,69 @@ async function downloadToFile(url, filePath, maxBytes) {
   return buffer.length;
 }
 
+const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+  Referer: 'https://www.tikwm.com/',
+  Origin: 'https://www.tikwm.com'
+};
+
+/** Probe public TikTok resolvers and record what each returns (for health diagnostics). */
+export async function probeTikTok(url) {
+  const encoded = encodeURIComponent(url);
+  const variants = [
+    ['tikwm-www', `https://www.tikwm.com/api/?url=${encoded}&hd=1`, {}],
+    ['tikwm-noWww', `https://tikwm.com/api/?url=${encoded}&hd=1`, {}],
+    ['tikwm-post', 'https://www.tikwm.com/api/', { method: 'POST', body: new URLSearchParams({ url, hd: '1' }) }],
+    ['tikwm-get-plain', `https://www.tikwm.com/api/?url=${encoded}`, { headers: { 'User-Agent': 'Mozilla/5.0' } }],
+    ['tiklydown', `https://api.tiklydown.eu.org/api/download?url=${encoded}`, {}]
+  ];
+  for (const [name, endpoint, extra] of variants) {
+    try {
+      const res = await fetch(endpoint, {
+        ...extra,
+        headers: { ...BROWSER_HEADERS, ...(extra.headers || {}) },
+        signal: AbortSignal.timeout(25_000)
+      });
+      const text = await res.text();
+      let summary = text.slice(0, 180).replace(/\s+/g, ' ');
+      try {
+        const json = JSON.parse(text);
+        summary = `code=${json.code ?? json.status_code ?? '?'} msg=${String(json.msg || json.message || '').slice(0, 80)} images=${json.data?.images?.length ?? json.images?.length ?? '?'}`;
+      } catch {
+        // keep text summary
+      }
+      noteDiag({ probe: name, url, status: res.status, summary });
+    } catch (error) {
+      noteDiag({ probe: name, url, error: error.message });
+    }
+  }
+  return reelDiagnostics.slice(-6);
+}
+
 /**
  * Fallback for TikTok when yt-dlp fails (notably photo/slideshow posts).
  * Uses tikwm's public JSON API to get slide images or a direct video URL.
  */
 async function fetchTikTokTikwm(url, tempDir, { maxFrames, maxBytes }) {
-  const res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(25_000)
-  });
-  if (!res.ok) throw new Error(`tikwm ${res.status}`);
-  const payload = await res.json();
+  const encoded = encodeURIComponent(url);
+  let res = null;
+  let lastText = '';
+  for (const endpoint of [
+    `https://www.tikwm.com/api/?url=${encoded}&hd=1`,
+    `https://tikwm.com/api/?url=${encoded}&hd=1`
+  ]) {
+    res = await fetch(endpoint, {
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(25_000)
+    });
+    lastText = await res.text();
+    if (res.ok) break;
+  }
+  if (!res.ok) throw new Error(`tikwm ${res.status}: ${lastText.slice(0, 120).replace(/\s+/g, ' ')}`);
+  const payload = JSON.parse(lastText);
   if (payload?.code !== 0 || !payload?.data) throw new Error(`tikwm: ${payload?.msg || 'no data'}`);
   const d = payload.data;
   const title = String(d.title || '').trim();
