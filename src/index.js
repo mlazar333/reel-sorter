@@ -14,7 +14,7 @@ import {
   SlashCommandBuilder
 } from 'discord.js';
 import { classifyReel } from './classify.js';
-import { downloadReel, extractReelUrls, hasFfmpeg } from './reel.js';
+import { downloadReel, extractReelUrls, hasFfmpeg, reelDiagnostics } from './reel.js';
 import { ensureSetupForGuild } from './setup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -869,7 +869,8 @@ if (Number.isFinite(healthPort) && healthPort > 0) {
         ok: true,
         user: client.user?.tag || null,
         uptimeSeconds: Math.round(process.uptime()),
-        processed: state.processedUrls.size
+        processed: state.processedUrls.size,
+        diag: reelDiagnostics.slice(-6)
       })
     );
   });
