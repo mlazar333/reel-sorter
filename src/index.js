@@ -496,6 +496,49 @@ async function seedProcessedFromPosts(guild) {
   return found;
 }
 
+async function rewriteAllPosts(guild) {
+  if (!guild) return { error: 'no guild' };
+  let deleted = 0;
+  const categoryId = reelsCategoryIdFor(guild);
+  for (const category of config.categories || []) {
+    if (!category.channelId || category.channelId === '000000000000000000' || isInboxChannel(category.channelId)) {
+      continue;
+    }
+    const channel =
+      guild.channels.cache.get(category.channelId) ||
+      (await client.channels.fetch(category.channelId).catch(() => null));
+    if (!channel || !channel.isTextBased() || channel.parentId !== categoryId) continue;
+    let before = null;
+    for (let page = 0; page < 10; page++) {
+      const batch = await channel.messages
+        .fetch({ limit: 100, ...(before ? { before } : {}) })
+        .catch(() => null);
+      if (!batch || batch.size === 0) break;
+      for (const msg of batch.values()) {
+        if (msg.author?.id !== client.user?.id) continue;
+        const ok = await msg
+          .delete()
+          .then(() => true)
+          .catch(() => false);
+        if (ok) deleted += 1;
+      }
+      before = batch.last().id;
+      if (batch.size < 100) break;
+    }
+  }
+  state.processedUrls.clear();
+  saveState();
+  console.log(`[rewrite] deleted ${deleted} old post(s); rescanning inbox...`);
+  const scan = await backfillInbox(guild, { manual: true });
+  const result = { ...scan, deleted };
+  console.log(
+    `[rewrite] done: deleted ${deleted}, scanned ${scan.scanned} message(s), ` +
+      `queued ${scan.queued}, already processed ${scan.duplicates}` +
+      (scan.failed ? `, failed ${scan.failed}` : '')
+  );
+  return result;
+}
+
 async function runServerSetup(guild, { force = false } = {}) {
   if (!guild) return null;
   if (config.autoSetup === false && !force) return null;
@@ -539,6 +582,9 @@ const commandDefs = [
   new SlashCommandBuilder()
     .setName('status')
     .setDescription('Show bot status, config and how many links were processed'),
+  new SlashCommandBuilder()
+    .setName('rewrite')
+    .setDescription('Delete old bot posts in the AI channels and repost every inbox link in the new style'),
   new SlashCommandBuilder()
     .setName('setup')
     .setDescription('Re-run channel setup and remove obsolete bot-created channels')
@@ -664,6 +710,27 @@ client.on('interactionCreate', async (interaction) => {
       return;
     }
 
+    if (interaction.commandName === 'rewrite') {
+      if (!interaction.guild || !canManageServer(interaction)) {
+        await interaction.reply({
+          content: '❌ You need Manage Server to rewrite posts.',
+          flags: MessageFlags.Ephemeral
+        });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const result = await rewriteAllPosts(interaction.guild);
+      await interaction.editReply({
+        content: result.error
+          ? `❌ Rewrite failed: ${truncate(result.error, 800)}`
+          : `✅ Rewrite done. Deleted ${result.deleted} old post(s), re-posted ${result.queued} link(s)` +
+              (result.failed ? `, ${result.failed} failed` : '') +
+              (result.duplicates ? `, skipped ${result.duplicates} already-posted` : '') +
+              '.'
+      });
+      return;
+    }
+
     if (interaction.commandName === 'setup') {
       if (!interaction.guild || !canManageServer(interaction)) {
         await interaction.reply({
@@ -691,11 +758,17 @@ client.on('interactionCreate', async (interaction) => {
 client.once('ready', async () => {
   console.log(`[startup] logged in as ${client.user.tag}`);
   console.log(`[startup] invite URL: ${buildInviteUrl(client)}`);
+  const rewriteOnce = ['1', 'true', 'yes'].includes(String(process.env.RUN_REWRITE_ONCE || '').toLowerCase());
   for (const guild of client.guilds.cache.values()) {
     await runServerSetup(guild);
     await registerGuildCommands(guild);
-    await seedProcessedFromPosts(guild);
-    await backfillInbox(guild);
+    if (rewriteOnce) {
+      console.log(`[rewrite] RUN_REWRITE_ONCE set: rewriting all posts in ${guild.name}`);
+      await rewriteAllPosts(guild);
+    } else {
+      await seedProcessedFromPosts(guild);
+      await backfillInbox(guild);
+    }
   }
 });
 
